@@ -4,7 +4,11 @@
 
 有些麦克风在空闲后需要一段时间才能开始传递声音。MicReady 在系统托盘中运行，通过 WASAPI 共享模式保持一个录音设备开启。它适合录音设备启动较慢的情况，无法补回按键之前说过的话，也无法修复输入法自身的识别错误。
 
-## 使用
+## 下载与使用
+
+**[下载 Windows x64 便携版](https://github.com/ZeroTwo-CHEN/MicReady/releases/latest/download/MicReady.exe)** · [版本记录和 SHA-256 校验文件](https://github.com/ZeroTwo-CHEN/MicReady/releases)
+
+可执行文件由 GitHub Actions 构建，未做代码签名。更新前请先从托盘退出旧版本。
 
 1. 将 **MicReady.exe** 放在固定目录并运行。首次使用会跟随 Windows 默认录音设备。
 2. 右键单击任务栏通知区域的波形图标，打开 **选择麦克风**。如果图标被折叠，先展开隐藏图标。
@@ -42,6 +46,10 @@ cargo build --release --locked
 ~~~
 
 可执行文件位于 `target\release\MicReady.exe`。图标已包含在程序内，运行时无需安装 Rust。
+
+## 自动构建
+
+在 [Windows release](https://github.com/ZeroTwo-CHEN/MicReady/actions/workflows/release.yml) 中手动运行工作流可生成 Windows x64 构建产物。推送与 Cargo.toml 版本匹配的标签（如 `v1.0.0`）时，工作流会在单元测试、启动检查和校验通过后发布 Release。
 
 ## 命令行
 
