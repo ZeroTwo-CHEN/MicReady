@@ -1,0 +1,12 @@
+/target/
+*.exe
+*.pdb
+*.log
+*.json
+*.csv
+*.wav
+*.pcm
+*.local
+/.vscode/
+/.idea/
+.env*
