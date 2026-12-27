@@ -8,7 +8,7 @@
 
 **[下载 Windows x64 便携版](https://github.com/ZeroTwo-CHEN/MicReady/releases/latest/download/MicReady.exe)** · [版本记录和 SHA-256 校验文件](https://github.com/ZeroTwo-CHEN/MicReady/releases)
 
-可执行文件由 GitHub Actions 构建，未做代码签名。更新前请先从托盘退出旧版本。
+可执行文件由 GitHub Actions 构建。更新前请先从托盘退出旧版本。
 
 1. 将 **MicReady.exe** 放在固定目录并运行。首次使用会跟随 Windows 默认录音设备。
 2. 右键单击任务栏通知区域的波形图标，打开 **选择麦克风**。如果图标被折叠，先展开隐藏图标。
@@ -47,9 +47,21 @@ cargo build --release --locked
 
 可执行文件位于 `target\release\MicReady.exe`。图标已包含在程序内，运行时无需安装 Rust。
 
+## 验证构建来源
+
+从 v1.0.0 之后的版本起，每个 Release 都附带 Sigstore 构建来源证明。请从同一个版本下载 `MicReady.exe` 和 `MicReady.exe.sigstore.json`，在文件所在目录使用 [GitHub CLI](https://cli.github.com/) 验证。
+
+~~~powershell
+gh attestation verify ./MicReady.exe --bundle ./MicReady.exe.sigstore.json --repo ZeroTwo-CHEN/MicReady --signer-workflow ZeroTwo-CHEN/MicReady/.github/workflows/release.yml --deny-self-hosted-runners
+~~~
+
+如需核对特定版本，请使用对应 Release 页面上的完整命令。它还会检查版本标签和源码提交。也可以在 [GitHub Attestations](https://github.com/ZeroTwo-CHEN/MicReady/attestations) 查看构建记录。
+
+该证明将文件摘要与 GitHub Actions 的构建身份关联。它不提供 Windows Authenticode 发布者签名。首版 v1.0.0 仅提供 SHA-256 校验文件。
+
 ## 自动构建
 
-在 [Windows release](https://github.com/ZeroTwo-CHEN/MicReady/actions/workflows/release.yml) 中手动运行工作流可生成 Windows x64 构建产物。推送与 Cargo.toml 版本匹配的标签（如 `v1.0.0`）时，工作流会在单元测试、启动检查和校验通过后发布 Release。
+在 [Windows release](https://github.com/ZeroTwo-CHEN/MicReady/actions/workflows/release.yml) 中手动运行工作流会生成 Windows x64 程序和构建证明，不发布 Release。推送与 Cargo.toml 版本匹配的 `v主版本.次版本.修订号` 标签时，工作流会在单元测试、启动检查、文件校验和来源验证全部通过后发布 Release。
 
 ## 命令行
 

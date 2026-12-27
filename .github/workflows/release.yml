@@ -2,7 +2,7 @@ name: Windows release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v*.*.*']
   workflow_dispatch:
 
 permissions:
@@ -25,7 +25,8 @@ jobs:
           $meta = cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0) { throw 'Unable to read the package version' }
           $version = ($meta.packages | Where-Object name -eq 'MicReady').version
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and
+              ($env:GITHUB_REF_NAME -cnotmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -or $env:GITHUB_REF_NAME -cne "v$version")) {
             throw "Expected tag v$version"
           }
       - name: Run unit tests
@@ -53,10 +54,50 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  provenance:
+    name: Attest and verify MicReady.exe
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: MicReady-windows-x64
+          path: dist
+      - name: Check the Windows build
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS.txt
+      - name: Generate Sigstore build provenance
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/MicReady.exe
+      - name: Verify the bundle against this workflow, commit and ref
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" MicReady.exe.sigstore.json
+          gh attestation verify MicReady.exe --bundle MicReady.exe.sigstore.json \
+            --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: MicReady-provenance
+          path: dist/MicReady.exe.sigstore.json
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Publish verified files
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: provenance
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -64,12 +105,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: MicReady-windows-x64
+          pattern: MicReady-*
+          merge-multiple: true
           path: dist
-      - name: Check files and prepare release notes
+      - name: Verify release assets and prepare release notes
         working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS.txt
+          gh attestation verify MicReady.exe --bundle MicReady.exe.sigstore.json \
+            --repo "$GITHUB_REPOSITORY" --deny-self-hosted-runners \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+            --source-digest "$GITHUB_SHA" --source-ref "$GITHUB_REF"
           cat > notes.md <<'EOF'
           ## Windows x64 便携版
 
@@ -79,13 +127,23 @@ jobs:
           - 双击托盘图标暂停或恢复。登录自启可在右键菜单中开启。
           - 保活时 Windows 会显示麦克风使用提示。程序不保存或上传音频。
 
-          文件由 GitHub Actions 从本标签源码构建，未做代码签名。可在 PowerShell 运行 `Get-FileHash .\MicReady.exe -Algorithm SHA256`，与 **SHA256SUMS.txt** 核对。
+          ### 验证构建来源
+
+          将 **MicReady.exe** 和 **MicReady.exe.sigstore.json** 下载到同一目录，用 GitHub CLI 执行以下命令。
+
+          ~~~powershell
+          EOF
+          echo "gh attestation verify ./MicReady.exe --bundle ./MicReady.exe.sigstore.json --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF --source-digest $GITHUB_SHA --deny-self-hosted-runners" >> notes.md
+          cat >> notes.md <<'EOF'
+          ~~~
+
+          Sigstore 证明用于验证文件与构建来源。程序未做 Windows Authenticode 签名。也可用 `Get-FileHash .\MicReady.exe -Algorithm SHA256` 核对 **SHA256SUMS.txt**。
           EOF
       - name: Publish GitHub Release
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" MicReady.exe SHA256SUMS.txt \
+          gh release create "$GITHUB_REF_NAME" MicReady.exe SHA256SUMS.txt MicReady.exe.sigstore.json \
             --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "MicReady $GITHUB_REF_NAME" --notes-file notes.md
