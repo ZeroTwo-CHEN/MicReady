@@ -2,7 +2,7 @@ use windows::{
     core::{Interface, Result, PCWSTR, PWSTR},
     Win32::{
         Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
-        Foundation::E_INVALIDARG,
+        Foundation::{ERROR_NOT_FOUND, E_INVALIDARG},
         Media::Audio::*,
         System::Com::{StructuredStorage::PropVariantToStringAlloc, *},
     },
@@ -70,10 +70,33 @@ pub fn default_id() -> Result<String> {
     }
 }
 
+const MAX_PACKETS: usize = 200;
+pub const START_MS: u32 = 250;
+const BATCH_MS: u32 = 500;
+
+// Use at most half the endpoint buffer. An unknown capacity keeps the old cadence.
+fn interval_limit(frames: u32, rate: u32) -> u32 {
+    if frames == 0 || rate == 0 {
+        return START_MS;
+    }
+    let half_ms = u64::from(frames) * 500 / u64::from(rate);
+    if half_ms >= u64::from(BATCH_MS) {
+        BATCH_MS
+    } else {
+        half_ms.clamp(10, u64::from(START_MS)) as u32
+    }
+}
+
+fn batch_too_large(packets: usize, interval: u32) -> bool {
+    packets * BATCH_MS as usize >= (MAX_PACKETS * 4 / 5) * interval as usize
+}
+
 pub struct Stream {
     pub device: Device,
     reader: IAudioCaptureClient,
     client: IAudioClient,
+    limit_ms: u32,
+    seen_packet: bool,
 }
 
 // All calls and releases run on the thread that initialized COM.
@@ -89,12 +112,16 @@ impl Stream {
                 }
             };
             let flow: IMMEndpoint = endpoint.cast()?;
-            if flow.GetDataFlow()? != eCapture || endpoint.GetState()? != DEVICE_STATE_ACTIVE {
+            if endpoint.GetState()? != DEVICE_STATE_ACTIVE {
+                return Err(ERROR_NOT_FOUND.to_hresult().into());
+            }
+            if flow.GetDataFlow()? != eCapture {
                 return Err(E_INVALIDARG.into());
             }
             let device = describe(&endpoint)?;
             let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
             let format = client.GetMixFormat()?;
+            let rate = (*format).nSamplesPerSec;
             let init = client.Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_NOPERSIST,
@@ -105,20 +132,32 @@ impl Stream {
             );
             CoTaskMemFree(Some(format.cast()));
             init?;
+            let limit_ms = interval_limit(client.GetBufferSize().unwrap_or(0), rate);
             let reader: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
             Ok(Self {
                 device,
                 reader,
                 client,
+                limit_ms,
+                seen_packet: false,
             })
         }
     }
 
-    pub fn drain(&self) -> Result<bool> {
+    pub fn interval_ms(&self) -> u32 {
+        if self.seen_packet {
+            self.limit_ms
+        } else {
+            self.limit_ms.min(START_MS)
+        }
+    }
+
+    pub fn drain(&mut self) -> Result<bool> {
+        let interval = self.interval_ms();
         let mut received = false;
         // Release queued packets without reading, copying, or storing audio.
-        for _ in 0..200 {
+        for index in 0..MAX_PACKETS {
             let (mut ptr, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
             unsafe {
                 self.reader
@@ -128,6 +167,13 @@ impl Stream {
                 }
                 self.reader.ReleaseBuffer(frames)?;
             }
+            // Ignore the first packet's startup flag. Back off for this stream if
+            // doubling the initial batch would approach the per-drain packet cap.
+            let gap = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+            if (gap && self.seen_packet) || batch_too_large(index + 1, interval) {
+                self.limit_ms = self.limit_ms.min(START_MS);
+            }
+            self.seen_packet = true;
             received = true;
         }
         Ok(received)
@@ -138,5 +184,27 @@ impl Drop for Stream {
         unsafe {
             let _ = self.client.Stop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polling_respects_buffer_capacity() {
+        assert_eq!(interval_limit(48_000, 48_000), 500);
+        assert_eq!(interval_limit(24_000, 48_000), 250);
+        assert_eq!(interval_limit(9_600, 48_000), 100);
+        assert_eq!(interval_limit(0, 48_000), 250);
+        assert_eq!(interval_limit(48_000, 0), 250);
+    }
+
+    #[test]
+    fn packet_limit_has_headroom() {
+        assert!(!batch_too_large(25, 250));
+        assert!(batch_too_large(80, 250));
+        assert!(!batch_too_large(100, 500));
+        assert!(batch_too_large(160, 500));
     }
 }
